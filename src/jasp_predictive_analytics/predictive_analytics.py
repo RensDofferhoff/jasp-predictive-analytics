@@ -26,31 +26,25 @@ from typing import Any, Literal, Sequence
 
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 import jasp
+from jasp.time import (
+    format_timestamps_display,
+    format_timestamps_iso_utc,
+    make_period_steps,
+    parse_timestamp_series,
+)
 from jasp_stats import r_quantile
 
 from ._common import (
     CvSlice,
     build_cv_plan,
-    coerce_bool,
-    coerce_float,
-    coerce_int,
-    coerce_single_str,
-    coerce_str_list,
     compute_acf_pacf,
     compute_control_bounds,
-    extract_qml_types,
-    format_timestamps_display,
-    format_timestamps_iso_utc,
     lag_matrix,
-    make_period_steps,
     na_interpolation,
-    normalize_proportion,
-    parse_timestamp_series,
     timeseries_signature_date,
-    unwrap_jasp_float,
 )
 from ._models import (
     fit_and_predict_model,
@@ -80,294 +74,138 @@ from .plots import (
 # ── Pydantic Options Model (1:1 Parity with `predictiveAnalytics.qml`) ───────
 
 
-class PredictiveAnalyticsOptions(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
+class PredictiveAnalyticsOptions(jasp.OptionsModel):
     # Variables
-    dependent: str = ""
-    dependent_types: list[str] = Field(default_factory=list, alias="dependent.types")
-    time: str = ""
-    time_types: list[str] = Field(default_factory=list, alias="time.types")
-    covariates: list[str] = Field(default_factory=list)
-    covariates_types: list[str] = Field(default_factory=list, alias="covariates.types")
-    factors: list[str] = Field(default_factory=list)
-    factors_types: list[str] = Field(default_factory=list, alias="factors.types")
-    training_indicator: str = Field(default="", alias="trainingIndicator")
-    training_indicator_types: list[str] = Field(default_factory=list, alias="trainingIndicator.types")
+    dependent: jasp.QmlVar = ""
+    time: jasp.QmlVar = ""
+    covariates: jasp.QmlVars = Field(default_factory=list)
+    factors: jasp.QmlVars = Field(default_factory=list)
+    training_indicator: jasp.QmlVar = ""
 
     # Time Series Descriptives — Error Bound Selection Method
-    error_bound_method_drop: Literal["stdDevBound", "manualBound"] = Field(
-        default="stdDevBound", alias="errorBoundMethodDrop"
-    )
-    manual_bound_method: Literal["manualBoundUniform", "manualBoundCustom"] = Field(
-        default="manualBoundUniform", alias="manualBoundMethod"
-    )
-    manual_bound_mean: float = Field(default=0.0, alias="manualBoundMean")
-    manual_bound_error_bound: float = Field(default=0.0, alias="manualBoundErrorBound")
-    manual_upper_bound: float = Field(default=0.0, alias="manualUpperBound")
-    manual_lower_bound: float = Field(default=0.0, alias="manualLowerBound")
-    sigma_bound: float = Field(default=2.0, alias="sigmaBound")
-    trimmed_mean_check: bool = Field(default=False, alias="trimmedMeanCheck")
-    trimmed_mean_percent: float = Field(default=0.0, ge=0.0, le=0.5, alias="trimmedMeanPercent")
-    control_period_check: bool = Field(default=False, alias="controlPeriodCheck")
-    control_period_start: int = Field(default=0, alias="controlPeriodStart")
-    control_period_end: int = Field(default=0, alias="controlPeriodEnd")
+    error_bound_method_drop: Literal["stdDevBound", "manualBound"] = "stdDevBound"
+    manual_bound_method: Literal["manualBoundUniform", "manualBoundCustom"] = "manualBoundUniform"
+    manual_bound_mean: jasp.QmlFloat = 0.0
+    manual_bound_error_bound: jasp.QmlFloat = 0.0
+    manual_upper_bound: jasp.QmlFloat = 0.0
+    manual_lower_bound: jasp.QmlFloat = 0.0
+    sigma_bound: jasp.QmlFloat = 2.0
+    trimmed_mean_check: jasp.QmlBool = False
+    trimmed_mean_percent: jasp.QmlFloat = Field(default=0.0, ge=0.0, le=0.5)
+    control_period_check: jasp.QmlBool = False
+    control_period_start: jasp.QmlInt = Field(default=0, ge=0)
+    control_period_end: jasp.QmlInt = Field(default=0, ge=0)
 
     # Control Plots
-    control_plot_check: bool = Field(default=True, alias="controlPlotCheck")
-    control_spread_points_equally: bool = Field(default=True, alias="controlSpreadPointsEqually")
-    control_line_type: Literal["points", "line", "both"] = Field(default="line", alias="controlLineType")
-    x_axis_limit: Literal["allData", "controlBounds"] = Field(default="allData", alias="xAxisLimit")
-    control_plot_grid: bool = Field(default=False, alias="controlPlotGrid")
-    control_plot_zoom_check: bool = Field(default=False, alias="controlPlotZoomCheck")
-    zoom_period_start: int = Field(default=0, alias="zoomPeriodStart")
-    zoom_period_end: int = Field(default=0, alias="zoomPeriodEnd")
-    control_plot_reporting_check: bool = Field(default=False, alias="controlPlotReportingCheck")
-    control_plot_reporting_percent: float = Field(default=0.05, alias="controlPlotReportingPercent")
+    control_plot_check: jasp.QmlBool = True
+    control_spread_points_equally: jasp.QmlBool = True
+    control_line_type: Literal["points", "line", "both"] = "line"
+    x_axis_limit: Literal["allData", "controlBounds"] = "allData"
+    control_plot_grid: jasp.QmlBool = False
+    control_plot_zoom_check: jasp.QmlBool = False
+    zoom_period_start: jasp.QmlInt = Field(default=0, ge=0)
+    zoom_period_end: jasp.QmlInt = Field(default=0, ge=0)
+    control_plot_reporting_check: jasp.QmlBool = False
+    control_plot_reporting_percent: jasp.QmlProportion = 0.05
 
     # Diagnostics
-    summary_stats_table_check: bool = Field(default=False, alias="summaryStatsTableCheck")
-    outlier_table_check: bool = Field(default=False, alias="outlierTableCheck")
-    outlier_table_transpose_check: bool = Field(default=False, alias="outlierTableTransposeCheck")
-    outlier_table_focus_check: bool = Field(default=False, alias="outlierTableFocusCheck")
-    outlier_table_start: int = Field(default=0, alias="outLierTableStart")
-    outlier_table_end: int = Field(default=0, alias="outLierTableEnd")
-    outlier_histogram_check: bool = Field(default=False, alias="outlierHistogramCheck")
-    acf_plot_check: bool = Field(default=False, alias="acfPlotCheck")
-    acf_lags_max: int = Field(default=30, ge=1, alias="acfLagsMax")
-    acf_partial_check: bool = Field(default=False, alias="acfPartialCheck")
+    summary_stats_table_check: jasp.QmlBool = False
+    outlier_table_check: jasp.QmlBool = False
+    outlier_table_transpose_check: jasp.QmlBool = False
+    outlier_table_focus_check: jasp.QmlBool = False
+    outlier_table_start: jasp.QmlInt = Field(default=0, ge=0, alias="outLierTableStart")
+    outlier_table_end: jasp.QmlInt = Field(default=0, ge=0, alias="outLierTableEnd")
+    outlier_histogram_check: jasp.QmlBool = False
+    acf_plot_check: jasp.QmlBool = False
+    acf_lags_max: jasp.QmlInt = Field(default=30, ge=1)
+    acf_partial_check: jasp.QmlBool = False
 
     # Feature Engineering
-    feat_eng_lags: int = Field(default=0, ge=0, alias="featEngLags")
-    feat_eng_auto_time_based: bool = Field(default=False, alias="featEngAutoTimeBased")
-    feat_eng_impute_ts: bool = Field(default=False, alias="featEngImputeTS")
+    feat_eng_lags: jasp.QmlInt = Field(default=0, ge=0)
+    feat_eng_auto_time_based: jasp.QmlBool = False
+    feat_eng_impute_ts: jasp.QmlBool = Field(default=False, alias="featEngImputeTS")
 
     # Forecast Evaluation
-    resample_forecast_horizon: int = Field(default=10, ge=2, alias="resampleForecastHorizon")
-    resample_initial_training: int = Field(default=20, ge=2, alias="resampleInitialTraining")
-    resample_skip: int = Field(default=10, ge=1, alias="resampleSkip")
-    resample_slice_start: Literal["head", "tail"] = Field(default="tail", alias="resampleSliceStart")
-    resample_max_slice: int = Field(default=5, ge=1, alias="resampleMaxSlice")
-    resample_cumulative_check: bool = Field(default=False, alias="resampleCumulativeCheck")
-    resample_check_show_training_plan: bool = Field(default=False, alias="resampleCheckShowTrainingPlan")
-    resample_plan_plot_equal_distance: bool = Field(default=True, alias="resamplePlanPlotEqualDistance")
-    resample_plan_plot_max_plots: int = Field(default=5, ge=1, alias="resamplePlanPlotMaxPlots")
+    resample_forecast_horizon: jasp.QmlInt = Field(default=10, ge=2)
+    resample_initial_training: jasp.QmlInt = Field(default=20, ge=2)
+    resample_skip: jasp.QmlInt = Field(default=10, ge=1)
+    resample_slice_start: Literal["head", "tail"] = "tail"
+    resample_max_slice: jasp.QmlInt = Field(default=5, ge=1)
+    resample_cumulative_check: jasp.QmlBool = False
+    resample_check_show_training_plan: jasp.QmlBool = False
+    resample_plan_plot_equal_distance: jasp.QmlBool = True
+    resample_plan_plot_max_plots: jasp.QmlInt = Field(default=5, ge=1)
 
-    selected_models: list[str] = Field(default_factory=list, alias="selectedModels")
+    selected_models: jasp.QmlVars = Field(default_factory=list)
 
     # Metrics
-    metric_crps: bool = Field(default=True, alias="metricCrps")
-    metric_dss: bool = Field(default=True, alias="metricDss")
-    metric_log: bool = Field(default=True, alias="metricLog")
-    metric_coverage: bool = Field(default=True, alias="metricCoverage")
-    metric_bias: bool = Field(default=True, alias="metricBias")
-    metric_pit: bool = Field(default=True, alias="metricPit")
-    metric_mae: bool = Field(default=True, alias="metricMae")
-    metric_rmse: bool = Field(default=True, alias="metricRmse")
-    metric_r2: bool = Field(default=True, alias="metricR2")
+    metric_crps: jasp.QmlBool = True
+    metric_dss: jasp.QmlBool = True
+    metric_log: jasp.QmlBool = True
+    metric_coverage: jasp.QmlBool = True
+    metric_bias: jasp.QmlBool = True
+    metric_pit: jasp.QmlBool = True
+    metric_mae: jasp.QmlBool = True
+    metric_rmse: jasp.QmlBool = True
+    metric_r2: jasp.QmlBool = True
 
     # PIT & Verification Plots
-    pit_plots: list[str] = Field(default_factory=list, alias="pitPlots")
-    models_to_plot: list[str] = Field(default_factory=list, alias="modelsToPlot")
-    models_to_plot_slices: int = Field(default=5, ge=1, alias="modelsToPlotSlices")
+    pit_plots: jasp.QmlVars = Field(default_factory=list)
+    models_to_plot: jasp.QmlVars = Field(default_factory=list)
+    models_to_plot_slices: jasp.QmlInt = Field(default=5, ge=1)
 
     # Ensemble Bayesian Model Averaging
-    check_perform_bma: bool = Field(default=False, alias="checkPerformBma")
-    bma_method: Literal["bmaMethodEm", "bmaMethodGibbs"] = Field(default="bmaMethodEm", alias="bmaMethod")
-    bma_test_period: Literal["bmaTestNextSlice", "bmaSameSlice"] = Field(
-        default="bmaTestNextSlice", alias="bmaTestPeriod"
-    )
-    bma_test_prop: float = Field(default=0.30, alias="bmaTestProp")
-    bma_weights_table: bool = Field(default=True, alias="bmaWeightsTable")
-    bma_weights_table_per_slice: bool = Field(default=False, alias="bmaWeightsTablePerSlice")
+    check_perform_bma: jasp.QmlBool = False
+    bma_method: Literal["bmaMethodEm", "bmaMethodGibbs"] = "bmaMethodEm"
+    bma_test_period: Literal["bmaTestNextSlice", "bmaSameSlice"] = "bmaTestNextSlice"
+    bma_test_prop: jasp.QmlProportion = 0.30
+    bma_weights_table: jasp.QmlBool = True
+    bma_weights_table_per_slice: jasp.QmlBool = False
 
     # Future Prediction
-    selected_future_prediction_model: str = Field(default="", alias="selectedFuturePredictionModel")
+    selected_future_prediction_model: jasp.QmlStr = ""
     future_pred_prediction_type: Literal[
         "noFuturePrediction", "trainingIndicator", "periodicalPrediction", "timepoints"
-    ] = Field(default="noFuturePrediction", alias="futurePredPredictionType")
-    periodical_prediction_number: int = Field(default=10, ge=1, alias="periodicalPredictionNumber")
+    ] = "noFuturePrediction"
+    periodical_prediction_number: jasp.QmlInt = Field(default=10, ge=1)
     periodical_prediction_unit: Literal[
         "secs", "mins", "hours", "days", "weeks", "months", "years"
-    ] = Field(default="days", alias="periodicalPredictionUnit")
-    future_pred_training_period: Literal["last", "all"] = Field(
-        default="last", alias="futurePredTrainingPeriod"
-    )
-    future_pred_training_points: int = Field(default=20, ge=2, alias="futurePredTrainingPoints")
-    check_future_prediction_plot: bool = Field(default=False, alias="checkFuturePredictionPlot")
-    future_pred_spread_points_equally: bool = Field(default=False, alias="futurePredSpreadPointsEqually")
-    future_pred_reporting_check: bool = Field(default=False, alias="futurePredReportingCheck")
-    future_pred_threshold: float = Field(default=0.95, alias="futurePredThreshold")
+    ] = "days"
+    future_pred_training_period: Literal["last", "all"] = "last"
+    future_pred_training_points: jasp.QmlInt = Field(default=20, ge=2)
+    check_future_prediction_plot: jasp.QmlBool = False
+    future_pred_spread_points_equally: jasp.QmlBool = False
+    future_pred_reporting_check: jasp.QmlBool = False
+    future_pred_threshold: jasp.QmlProportion = 0.95
 
     # Upstream QML RadioButton `name: "all"` & commented-out placeholder controls (for 0 QML warnings)
     all_training_radio: Any = Field(default=None, alias="all")
     control_mean_legacy: Any = Field(default=None, alias="controlMean")
     control_error_legacy: Any = Field(default=None, alias="controlError")
-    outlier_histogram_density: Any = Field(default=None, alias="outlierHistogramDensity")
+    outlier_histogram_density: Any = None
     models_to_plot_ci: Any = Field(default=None, alias="modelsToPlotCredibleInterval")
     timepoints_legacy: Any = Field(default=None, alias="timepoints")
-    future_prediction_points: Any = Field(default=None, alias="futurePredictionPoints")
+    future_prediction_points: Any = None
 
     # Optional seed for deterministic tests/reproducibility (not bound in QML)
-    seed: int = Field(default=42)
+    seed: jasp.QmlInt = Field(default=42, ge=0)
 
     @model_validator(mode="before")
     @classmethod
-    def _coerce_qml(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = unwrap_jasp_float(dict(data))
-        for key, tkey in (
-            ("dependent", "dependent.types"),
-            ("time", "time.types"),
-            ("covariates", "covariates.types"),
-            ("factors", "factors.types"),
-            ("trainingIndicator", "trainingIndicator.types"),
+    def _resolve_all_radio(cls, data: Any) -> Any:
+        if (
+            isinstance(data, dict)
+            and jasp.qml.coerce_bool(data.get("all"), False)
+            and "futurePredTrainingPeriod" not in data
+            and "future_pred_training_period" not in data
         ):
-            if key in out and tkey not in out and tkey.replace(".", "_") not in out:
-                t = extract_qml_types(out[key])
-                if t:
-                    out[tkey] = t
-        # Handle upstream QML `RadioButton { name: "all" }` quirk cleanly
-        if coerce_bool(out.get("all"), False) and "futurePredTrainingPeriod" not in out:
-            out["futurePredTrainingPeriod"] = "all"
-        return out
+            return {**data, "futurePredTrainingPeriod": "all"}
+        return data
 
-    @field_validator(
-        "dependent_types",
-        "time_types",
-        "covariates",
-        "covariates_types",
-        "factors",
-        "factors_types",
-        "training_indicator_types",
-        "selected_models",
-        "pit_plots",
-        "models_to_plot",
-        mode="before",
-    )
+    @field_validator("bma_test_prop", mode="after")
     @classmethod
-    def _v_str_list(cls, v: Any) -> list[str]:
-        return coerce_str_list(v)
-
-    @field_validator(
-        "dependent",
-        "time",
-        "training_indicator",
-        "selected_future_prediction_model",
-        mode="before",
-    )
-    @classmethod
-    def _v_str(cls, v: Any) -> str:
-        return coerce_single_str(v)
-
-    @field_validator(
-        "manual_bound_mean",
-        "manual_bound_error_bound",
-        "manual_upper_bound",
-        "manual_lower_bound",
-        "sigma_bound",
-        "trimmed_mean_percent",
-        mode="before",
-    )
-    @classmethod
-    def _v_float(cls, v: Any) -> float:
-        return coerce_float(v, 0.0)
-
-    @field_validator("control_plot_reporting_percent", mode="before")
-    @classmethod
-    def _v_ctrl_rep_pct(cls, v: Any) -> float:
-        return normalize_proportion(v, default=0.05)
-
-    @field_validator("bma_test_prop", mode="before")
-    @classmethod
-    def _v_bma_prop(cls, v: Any) -> float:
-        p = normalize_proportion(v, default=0.30)
-        return p if 0.0 < p < 1.0 else 0.30
-
-    @field_validator("future_pred_threshold", mode="before")
-    @classmethod
-    def _v_fut_thr(cls, v: Any) -> float:
-        return normalize_proportion(v, default=0.95)
-
-    @field_validator(
-        "control_period_start",
-        "control_period_end",
-        "zoom_period_start",
-        "zoom_period_end",
-        "outlier_table_start",
-        "outlier_table_end",
-        "feat_eng_lags",
-        "seed",
-        mode="before",
-    )
-    @classmethod
-    def _v_nonneg_int(cls, v: Any) -> int:
-        return max(0, coerce_int(v, 0))
-
-    @field_validator(
-        "acf_lags_max",
-        "resample_skip",
-        "resample_max_slice",
-        "resample_plan_plot_max_plots",
-        "models_to_plot_slices",
-        "periodical_prediction_number",
-        mode="before",
-    )
-    @classmethod
-    def _v_pos_int(cls, v: Any) -> int:
-        return max(1, coerce_int(v, 1))
-
-    @field_validator(
-        "resample_forecast_horizon",
-        "resample_initial_training",
-        "future_pred_training_points",
-        mode="before",
-    )
-    @classmethod
-    def _v_ge2_int(cls, v: Any) -> int:
-        return max(2, coerce_int(v, 2))
-
-    @field_validator(
-        "trimmed_mean_check",
-        "control_period_check",
-        "control_plot_check",
-        "control_spread_points_equally",
-        "control_plot_grid",
-        "control_plot_zoom_check",
-        "control_plot_reporting_check",
-        "summary_stats_table_check",
-        "outlier_table_check",
-        "outlier_table_transpose_check",
-        "outlier_table_focus_check",
-        "outlier_histogram_check",
-        "acf_plot_check",
-        "acf_partial_check",
-        "feat_eng_auto_time_based",
-        "feat_eng_impute_ts",
-        "resample_cumulative_check",
-        "resample_check_show_training_plan",
-        "resample_plan_plot_equal_distance",
-        "metric_crps",
-        "metric_dss",
-        "metric_log",
-        "metric_coverage",
-        "metric_bias",
-        "metric_pit",
-        "metric_mae",
-        "metric_rmse",
-        "metric_r2",
-        "check_perform_bma",
-        "bma_weights_table",
-        "bma_weights_table_per_slice",
-        "check_future_prediction_plot",
-        "future_pred_spread_points_equally",
-        "future_pred_reporting_check",
-        mode="before",
-    )
-    @classmethod
-    def _v_bool(cls, v: Any) -> bool:
-        return coerce_bool(v, False)
+    def _v_bma_prop(cls, v: float) -> float:
+        return v if 0.0 < v < 1.0 else 0.30
 
 
 # ── Granular Content-Addressed Steps (`@jasp.step(cache="auto")`) ────────────

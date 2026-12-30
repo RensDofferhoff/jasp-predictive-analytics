@@ -19,7 +19,9 @@ import numpy as np
 import polars as pl
 from scipy import stats as sp_stats
 
-from ._common import find_crossings, format_timestamps_iso_utc
+from jasp.time import format_timestamps_iso_utc
+
+from ._common import find_crossings
 
 # Okabe-Ito / colorblind-safe palette (theme-free, readable in light & dark themes)
 _IN_CONTROL_BLUE = "#4E84C4"

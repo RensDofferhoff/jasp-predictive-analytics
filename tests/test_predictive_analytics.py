@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -32,12 +33,11 @@ import jasp
 import jasp.testing as jt
 import jaspbayes_rs as jb
 
+from jasp.time import make_period_steps, parse_single_timestamp
 from jasp_predictive_analytics import MODULE, PredictiveAnalyticsOptions, predictive_analytics
 from jasp_predictive_analytics._common import (
     compute_acf_pacf,
-    make_period_steps,
     na_interpolation,
-    parse_single_timestamp,
     timeseries_signature_date,
 )
 from jasp_predictive_analytics._models import fit_and_predict_model, fit_lm_spike, predict_lm_spike
@@ -71,9 +71,15 @@ def test_layer0_module_qml_contract_and_standalone() -> None:
     assert warns == [], f"Unexpected QML/module warnings: {warns}"
     assert set(MODULE.analyses.keys()) == {"predictiveAnalytics"}
 
-    # Confirm strictly standalone (no cross-module dependency on jasp_prophet or jasp_bsts)
-    assert "jasp_prophet" not in sys.modules
-    assert "jasp_bsts" not in sys.modules
+    # Confirm strictly standalone in a fresh process (no cross-module dependency on jasp_prophet or jasp_bsts)
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, jasp_predictive_analytics; assert 'jasp_prophet' not in sys.modules and 'jasp_bsts' not in sys.modules",
+        ],
+        check=True,
+    )
 
     # Confirm QML envelope & CIField / RadioButton("all") coercion
     opts = PredictiveAnalyticsOptions.model_validate(
