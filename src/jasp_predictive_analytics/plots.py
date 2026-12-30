@@ -20,6 +20,7 @@ import polars as pl
 from scipy import stats as sp_stats
 
 from jasp.time import format_timestamps_iso_utc
+from jasp_graphs.timeseries import acf_pacf_chart
 
 from ._common import find_crossings
 
@@ -289,45 +290,18 @@ def build_acf_plot(
     y_title: str = "ACF",
 ) -> alt.LayerChart:
     """Lollipop/stem ACF or PACF plot with +/- 1.96/sqrt(n) dashed 95% bounds."""
-    df_acf = pl.DataFrame(
-        {
-            "lag": [int(l) for l in lags],
-            "val": [float(v) for v in values],
-            "zero": [0.0] * len(lags),
-        }
-    )
     clim = float(sp_stats.norm.ppf(0.975) / math.sqrt(max(1, n_used)))
-    y_lo = min(-clim - 0.05, float(min(values)) - 0.05) if values else -1.0
-    y_hi = max(clim + 0.05, float(max(values)) + 0.05, 1.0 if y_title == "Partial ACF" else 0.2)
-    y_dom = (max(-1.05, y_lo), min(1.05, y_hi))
-
-    x_enc = alt.X("lag:Q", title="Lag")
-    y_enc = _y_enc("val", y_title, domain=y_dom)
-
-    zero_rule = (
-        alt.Chart(pl.DataFrame({"z": [0.0]}))
-        .mark_rule(strokeWidth=1.0, opacity=0.7, clip=True)
-        .encode(y=_y_enc("z", y_title, domain=y_dom))
+    return acf_pacf_chart(
+        lags,
+        values,
+        ci_upper=clim,
+        y_title=y_title,
+        show_ci=True,
+        style="stem",
+        ci_color=_CI_BLUE,
+        width=480,
+        height=300,
     )
-    ci_rules = (
-        alt.Chart(pl.DataFrame({"c": [clim, -clim]}))
-        .mark_rule(strokeDash=[5, 4], strokeWidth=1.3, color=_CI_BLUE, clip=True)
-        .encode(y=_y_enc("c", y_title, domain=y_dom))
-    )
-    stems = (
-        alt.Chart(df_acf)
-        .mark_rule(strokeWidth=2.2, color=_SLATE, clip=True)
-        .encode(
-            x=x_enc,
-            y=_y_enc("zero", y_title, domain=y_dom),
-            y2="val:Q",
-            tooltip=[
-                alt.Tooltip("lag:Q", title="Lag"),
-                alt.Tooltip("val:Q", title=y_title, format=".4f"),
-            ],
-        )
-    )
-    return alt.layer(zero_rule, ci_rules, stems).properties(width=480, height=300)
 
 
 # ── 4. Forecast Evaluation Plan Plot ─────────────────────────────────────────

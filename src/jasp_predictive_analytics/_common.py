@@ -10,150 +10,12 @@ from dataclasses import dataclass
 from typing import Any, Literal, Sequence
 
 import numpy as np
-from scipy import interpolate as sp_interp
 
 from jasp.time import epoch_to_datetime_utc
+from jasp_stats.timeseries import compute_acf_pacf, lag_matrix, na_interpolation
 
 
-# ── Missing-Value Interpolation (`imputeTS::na_interpolation` parity) ────────
-
-
-def _stineman_slopes(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Compute Stineman (1980) scaled slopes matching `stinepack::stinemanSlopes(..., scale = TRUE)`."""
-    m = len(x)
-    if m == 2:
-        s = (y[1] - y[0]) / (x[1] - x[0])
-        return np.array([s, s], dtype=np.float64)
-
-    sx = float(x[-1] - x[0])
-    sy = float(np.max(y) - np.min(y))
-    if sy <= 0.0:
-        sy = 1.0
-    xs = x / (sx if sx > 0.0 else 1.0)
-    ys = y / sy
-
-    dx = np.diff(xs)
-    dy = np.diff(ys)
-    slopes = np.empty(m, dtype=np.float64)
-
-    dx2dy2p = dx[1:] ** 2 + dy[1:] ** 2
-    dx2dy2m = dx[:-1] ** 2 + dy[:-1] ** 2
-    num = dy[:-1] * dx2dy2p + dy[1:] * dx2dy2m
-    den = dx[:-1] * dx2dy2p + dx[1:] * dx2dy2m
-    slopes[1:-1] = np.where(den != 0.0, num / den, 0.0)
-
-    s0 = float(dy[0] / dx[0])
-    if (s0 >= 0.0 and s0 >= slopes[1]) or (s0 <= 0.0 and s0 <= slopes[1]):
-        slopes[0] = 2.0 * s0 - slopes[1]
-    else:
-        slopes[0] = s0 + abs(s0) * (s0 - slopes[1]) / (abs(s0) + abs(s0 - slopes[1]))
-
-    sn = float(dy[-1] / dx[-1])
-    if (sn >= 0.0 and sn >= slopes[-2]) or (sn <= 0.0 and sn <= slopes[-2]):
-        slopes[-1] = 2.0 * sn - slopes[-2]
-    else:
-        slopes[-1] = sn + abs(sn) * (sn - slopes[-2]) / (abs(sn) + abs(sn - slopes[-2]))
-
-    return slopes * (sy / (sx if sx > 0.0 else 1.0))
-
-
-def _stinterp(x: np.ndarray, y: np.ndarray, xo: np.ndarray) -> np.ndarray:
-    """Exact port of `stinepack::stinterp` (Stineman 1980 rational monotone interpolation)."""
-    x = np.asarray(x, dtype=np.float64)
-    y = np.asarray(y, dtype=np.float64)
-    xo = np.asarray(xo, dtype=np.float64)
-    m = len(x)
-    yp = _stineman_slopes(x, y)
-
-    out = np.full(len(xo), np.nan, dtype=np.float64)
-    for k, xv in enumerate(xo):
-        if xv < x[0] or xv > x[-1]:
-            continue
-        if xv == x[-1]:
-            out[k] = y[-1]
-            continue
-        j = int(np.searchsorted(x, xv, side="right")) - 1
-        j = max(0, min(m - 2, j))
-        if xv == x[j]:
-            out[k] = y[j]
-            continue
-        dx = x[j + 1] - x[j]
-        s = (y[j + 1] - y[j]) / dx
-        dxo1 = xv - x[j]
-        dxo2 = xv - x[j + 1]
-        y0o = y[j] + s * dxo1
-        if m <= 2:
-            out[k] = y0o
-            continue
-        dyo1 = (yp[j] - s) * dxo1
-        dyo2 = (yp[j + 1] - s) * dxo2
-        prod = dyo1 * dyo2
-        if prod > 0.0:
-            out[k] = y0o + prod / (dyo1 + dyo2)
-        elif prod < 0.0:
-            out[k] = y0o + prod * (dxo1 + dxo2) / (dyo1 - dyo2) / dx
-        else:
-            out[k] = y0o
-    return out
-
-
-def na_interpolation(
-    y: Sequence[float] | np.ndarray,
-    option: Literal["linear", "spline", "stine"] = "linear",
-) -> np.ndarray:
-    """Impute missing (`NaN`) values in a univariate time series matching `imputeTS::na_interpolation`."""
-    arr = np.asarray(y, dtype=np.float64).copy()
-    miss = ~np.isfinite(arr)
-    if not np.any(miss):
-        return arr
-    obs_idx = np.flatnonzero(~miss)
-    if obs_idx.size < 2:
-        raise ValueError("At least 2 non-NA data points required in the time series to apply na_interpolation.")
-
-    n = arr.size
-    x_obs = obs_idx.astype(np.float64)
-    y_obs = arr[obs_idx]
-    x_all = np.arange(n, dtype=np.float64)
-
-    if option == "linear":
-        # Exact match to stats::approx(indx, y[indx], 1:n, rule = 2)$y
-        interp = np.interp(x_all, x_obs, y_obs)
-    elif option == "spline":
-        # Exact match to stats::spline(indx, y[indx], n = n, method = "fmm")$y
-        cs = sp_interp.CubicSpline(x_obs, y_obs, bc_type="not-a-knot")
-        x_eval = np.linspace(float(x_obs[0]), float(x_obs[-1]), n)
-        interp = cs(x_eval)
-    elif option == "stine":
-        interp = _stinterp(x_obs, y_obs, x_all)
-        # LOCF / NOCB endpoint carry matching imputeTS::na_interpolation(option="stine")
-        finite_i = np.flatnonzero(np.isfinite(interp))
-        if finite_i.size > 0:
-            first_i, last_i = int(finite_i[0]), int(finite_i[-1])
-            interp[:first_i] = interp[first_i]
-            interp[last_i + 1 :] = interp[last_i]
-    else:
-        raise ValueError(f"Unsupported interpolation option '{option}'.")
-
-    arr[miss] = interp[miss]
-    return arr
-
-
-# ── Feature Engineering: Lags, Time Signature & Zero-Var Standardization ─────
-
-
-def lag_matrix(y: np.ndarray, n_lags: int) -> tuple[np.ndarray, list[str]]:
-    """Create lag matrix `[y_lag1, ..., y_lagL]` with leading NaNs matching upstream `lagit()`."""
-    y_arr = np.asarray(y, dtype=np.float64)
-    n = y_arr.size
-    if n_lags <= 0:
-        return np.empty((n, 0), dtype=np.float64), []
-    mat = np.full((n, n_lags), np.nan, dtype=np.float64)
-    names: list[str] = []
-    for k in range(1, n_lags + 1):
-        if k < n:
-            mat[k:, k - 1] = y_arr[: n - k]
-        names.append(f"y_lag{k}")
-    return mat, names
+# ── Feature Engineering: Time Signature & Zero-Var Standardization ───────────
 
 
 def timeseries_signature_date(epochs: Sequence[float] | np.ndarray) -> tuple[np.ndarray, list[str]]:
@@ -487,47 +349,14 @@ def find_crossings(
     return out
 
 
-# ── Exact ACF & PACF (`stats::acf` / `stats::pacf` parity) ───────────────────
-
-
-def compute_acf_pacf(y: Sequence[float] | np.ndarray, max_lag: int = 30) -> dict[str, Any]:
-    """Compute exact sample ACF (`0..L`) and Levinson-Durbin PACF (`1..L`) matching R `stats::acf`/`pacf`."""
-    arr = np.asarray(y, dtype=np.float64)
-    arr = arr[np.isfinite(arr)]
-    n = arr.size
-    if n < 2:
-        return {"n_used": int(n), "acf_lags": [], "acf": [], "pacf_lags": [], "pacf": []}
-
-    lag_max = min(max(1, int(max_lag)), n - 1)
-    yc = arr - float(np.mean(arr))
-    c0 = float(np.dot(yc, yc)) / n
-    acf_vals = np.zeros(lag_max + 1, dtype=np.float64)
-    acf_vals[0] = 1.0
-    if c0 > 0.0:
-        for k in range(1, lag_max + 1):
-            acf_vals[k] = float(np.dot(yc[: n - k], yc[k:])) / (n * c0)
-
-    # Exact Durbin-Levinson recursion for PACF (matches R stats::pacf / AR Yule-Walker)
-    pacf_vals = np.zeros(lag_max, dtype=np.float64)
-    phi = np.zeros((lag_max + 1, lag_max + 1), dtype=np.float64)
-    if lag_max >= 1:
-        phi[1, 1] = acf_vals[1]
-        pacf_vals[0] = phi[1, 1]
-    for k in range(2, lag_max + 1):
-        num = acf_vals[k] - float(np.dot(phi[k - 1, 1:k], acf_vals[1:k][::-1]))
-        den = 1.0 - float(np.dot(phi[k - 1, 1:k], acf_vals[1:k]))
-        if abs(den) < 1e-15:
-            phi[k, k] = 0.0
-        else:
-            phi[k, k] = num / den
-        for j in range(1, k):
-            phi[k, j] = phi[k - 1, j] - phi[k, k] * phi[k - 1, k - j]
-        pacf_vals[k - 1] = phi[k, k]
-
-    return {
-        "n_used": int(n),
-        "acf_lags": list(range(0, lag_max + 1)),
-        "acf": acf_vals.tolist(),
-        "pacf_lags": list(range(1, lag_max + 1)),
-        "pacf": pacf_vals.tolist(),
-    }
+__all__ = [
+    "CvSlice",
+    "Preprocessor",
+    "build_cv_plan",
+    "compute_acf_pacf",
+    "compute_control_bounds",
+    "find_crossings",
+    "lag_matrix",
+    "na_interpolation",
+    "timeseries_signature_date",
+]

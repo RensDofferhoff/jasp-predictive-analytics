@@ -26,10 +26,12 @@ from scipy import linalg as sp_linalg
 from scipy import special as sp_special
 
 import jasp
-import jaspbayes_rs as jb
+from jasp_bayes import import_jaspbayes
 
 from ._common import Preprocessor
 from ._prophet_engine import RegressorSpec, fit_prophet_map, predict_prophet_samples
+
+jb = import_jaspbayes("Predictive Analytics")
 
 
 # ── Canonical Model Registry (Exact QML `availableModelsHidden` Contract) ────
@@ -399,8 +401,16 @@ def _fit_and_predict_non_lagged(
             regressors=reg_specs,
             regressor_values=reg_tr,
             auto_seasonalities=True,
+            check_cancelled=jasp.check_cancelled,
         )
-        return predict_prophet_samples(pfit, test_epochs, regressor_values=reg_te, n_samples=500, seed=seed)
+        return predict_prophet_samples(
+            pfit,
+            test_epochs,
+            regressor_values=reg_te,
+            n_samples=500,
+            seed=seed,
+            check_cancelled=jasp.check_cancelled,
+        )
 
     # 4. BART / DART regression (`bartReg`) via `jaspbayes_rs.fit_bart`
     if code == "bartReg":
