@@ -167,12 +167,12 @@ class PredictiveAnalyticsOptions(jasp.OptionsModel):
     future_pred_prediction_type: Literal[
         "noFuturePrediction", "trainingIndicator", "periodicalPrediction", "timepoints"
     ] = "noFuturePrediction"
-    periodical_prediction_number: jasp.QmlInt = Field(default=10, ge=1)
+    periodical_prediction_number: jasp.QmlInt = Field(default=10, ge=0)
     periodical_prediction_unit: Literal[
         "secs", "mins", "hours", "days", "weeks", "months", "years"
     ] = "days"
     future_pred_training_period: Literal["last", "all"] = "last"
-    future_pred_training_points: jasp.QmlInt = Field(default=20, ge=2)
+    future_pred_training_points: jasp.QmlInt = Field(default=20, ge=0)
     check_future_prediction_plot: jasp.QmlBool = False
     future_pred_spread_points_equally: jasp.QmlBool = False
     future_pred_reporting_check: jasp.QmlBool = False
@@ -1241,6 +1241,32 @@ def predictive_analytics(
         and fitted_codes
     ):
         fut_rep = jasp.Report()
+
+        if (
+            opts.future_pred_prediction_type == "periodicalPrediction"
+            and int(opts.periodical_prediction_number) < 1
+        ):
+            fut_rep.callout(
+                "future_pred_invalid_periods",
+                "Number of periods for periodical future prediction must be at least 1.",
+                level="error",
+                title="Future Prediction",
+            )
+            report.section("future_prediction", "Future Prediction", fut_rep.to_document().nodes)
+            return report
+
+        if (
+            opts.future_pred_training_period == "last"
+            and int(opts.future_pred_training_points) < 2
+        ):
+            fut_rep.callout(
+                "future_pred_invalid_window",
+                "The training window for future prediction must contain at least 2 data points.",
+                level="error",
+                title="Future Prediction",
+            )
+            report.section("future_prediction", "Future Prediction", fut_rep.to_document().nodes)
+            return report
 
         # Select future training window (`last` vs `all`)
         if opts.future_pred_training_period == "last":

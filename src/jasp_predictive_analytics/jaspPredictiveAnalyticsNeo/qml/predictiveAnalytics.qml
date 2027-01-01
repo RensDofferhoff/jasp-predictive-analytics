@@ -328,7 +328,7 @@ Form
 			IntegerField{
 				name: "resampleForecastHorizon"
 				min: 2
-				max: Math.max(min, dataSetInfo.rowCount - resampleInitialTraining.value)
+				max: Math.max(min, dataSetInfo.rowCount - (Number(resampleInitialTraining.value) || 0))
 				id: resampleForecastHorizon
 				label: qsTr("Prediction window")
 				defaultValue: defValue >= min && defValue <= max ? defValue : (defValue < min ? min : max)
@@ -337,7 +337,7 @@ Form
 			}
 			IntegerField{
 				name: "resampleInitialTraining"
-				max: Math.max(min, dataSetInfo.rowCount - resampleForecastHorizon.value)
+				max: Math.max(min, dataSetInfo.rowCount - (Number(resampleForecastHorizon.value) || 0))
 				min: 2
 				id: resampleInitialTraining
 				label: qsTr("Training window")
@@ -345,7 +345,12 @@ Form
 
 				property int defValue: Math.floor((dataSetInfo.rowCount / 5)*1.4)
 			}
-			IntegerField{name: "resampleSkip"; label: qsTr("Skip between training slices");defaultValue: resampleForecastHorizon.value}
+			IntegerField{
+				name: "resampleSkip"
+				label: qsTr("Skip between training slices")
+				min: 1
+				defaultValue: Number(resampleForecastHorizon.value) >= 1 ? Number(resampleForecastHorizon.value) : (Number(resampleForecastHorizon.defaultValue) >= 1 ? Number(resampleForecastHorizon.defaultValue) : 10)
+			}
 
 			RadioButtonGroup
 			{
@@ -677,7 +682,8 @@ Form
 					{
 						name: "periodicalPredictionNumber"
 						label: qsTr("Number of periods")
-						defaultValue: resampleForecastHorizon.value
+						min: 1
+						defaultValue: Number(resampleForecastHorizon.value) >= 1 ? Number(resampleForecastHorizon.value) : (Number(resampleForecastHorizon.defaultValue) >= 1 ? Number(resampleForecastHorizon.defaultValue) : 10)
 					}
 					DropDown
 					{
@@ -710,7 +716,7 @@ Form
 					checked: !resampleCumulativeCheck.checked
 					label: qsTr("Last")
 					childrenOnSameRow: true
-						IntegerField{name: "futurePredTrainingPoints"; afterLabel: qsTr("data points"); defaultValue: resampleInitialTraining.value}
+						IntegerField{name: "futurePredTrainingPoints"; afterLabel: qsTr("data points"); min: 2; defaultValue: Number(resampleInitialTraining.value) >= 2 ? Number(resampleInitialTraining.value) : (Number(resampleInitialTraining.defaultValue) >= 2 ? Number(resampleInitialTraining.defaultValue) : 20)}
 				}
 				RadioButton{name: "all"; label: qsTr("All data points"); checked: resampleCumulativeCheck.checked }
 

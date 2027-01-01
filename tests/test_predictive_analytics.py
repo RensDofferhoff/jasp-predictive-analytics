@@ -670,3 +670,130 @@ def test_layer3_validation_guardrails(oracle: dict[str, Any]) -> None:
     jt.assert_valid_document(r_1s.document)
     mt_1s = r_1s.table("metric_table")
     assert any(fn.id == "fn_bma_single_slice" for fn in mt_1s.footnotes)
+
+
+def test_p1_future_prediction_zero_defaults_and_conditional_validation(
+    oracle: dict[str, Any],
+) -> None:
+    """Regression: unused future-prediction defaults of 0 must never be rejected."""
+    desc = oracle["descriptives"]
+    n = 64
+    df = pl.DataFrame(
+        {
+            "date": desc["dates"][:n],
+            "y": desc["y"][:n],
+            "train_ind": [1] * 56 + [0] * 8,
+        }
+    )
+
+    # 1. Explicit 0 defaults accepted when futurePredPredictionType == "noFuturePrediction"
+    opts_zero = PredictiveAnalyticsOptions.model_validate(
+        {
+            "dependent": "y",
+            "time": "date",
+            "futurePredPredictionType": "noFuturePrediction",
+            "periodicalPredictionNumber": 0,
+            "futurePredTrainingPoints": 0,
+        }
+    )
+    assert opts_zero.periodical_prediction_number == 0
+    assert opts_zero.future_pred_training_points == 0
+
+    # Negative values are still rejected
+    with pytest.raises(Exception):
+        PredictiveAnalyticsOptions.model_validate({"periodicalPredictionNumber": -1})
+    with pytest.raises(Exception):
+        PredictiveAnalyticsOptions.model_validate({"futurePredTrainingPoints": -1})
+
+    r_no_fut = jt.run(
+        predictive_analytics,
+        df.select(["date", "y"]),
+        {
+            "dependent": "y",
+            "time": "date",
+            "resampleInitialTraining": 30,
+            "resampleForecastHorizon": 6,
+            "resampleSkip": 10,
+            "resampleMaxSlice": 1,
+            "selectedModels": ["lmSpike"],
+            "futurePredPredictionType": "noFuturePrediction",
+            "periodicalPredictionNumber": 0,
+            "futurePredTrainingPoints": 0,
+            "seed": 42,
+        },
+    )
+    jt.assert_valid_document(r_no_fut.document)
+    assert len(r_no_fut.table("metric_table").rows) == 1
+
+    # 2. Unused 0s accepted under trainingIndicator + futurePredTrainingPeriod == "all"
+    r_ti = jt.run(
+        predictive_analytics,
+        df,
+        {
+            "dependent": "y",
+            "time": "date",
+            "trainingIndicator": "train_ind",
+            "resampleInitialTraining": 30,
+            "resampleForecastHorizon": 6,
+            "resampleSkip": 10,
+            "resampleMaxSlice": 1,
+            "selectedModels": ["lmSpike"],
+            "futurePredPredictionType": "trainingIndicator",
+            "periodicalPredictionNumber": 0,
+            "futurePredTrainingPeriod": "all",
+            "futurePredTrainingPoints": 0,
+            "selectedFuturePredictionModel": "lmSpike",
+            "checkFuturePredictionPlot": True,
+            "seed": 42,
+        },
+    )
+    jt.assert_valid_document(r_ti.document)
+    assert r_ti.plot("future_prediction_plot").spec
+
+    # 3. Active periodicalPrediction with periodicalPredictionNumber == 0 emits clear error callout
+    r_bad_per = jt.run(
+        predictive_analytics,
+        df.select(["date", "y"]),
+        {
+            "dependent": "y",
+            "time": "date",
+            "resampleInitialTraining": 30,
+            "resampleForecastHorizon": 6,
+            "resampleSkip": 10,
+            "resampleMaxSlice": 1,
+            "selectedModels": ["lmSpike"],
+            "futurePredPredictionType": "periodicalPrediction",
+            "periodicalPredictionNumber": 0,
+            "futurePredTrainingPeriod": "last",
+            "futurePredTrainingPoints": 30,
+            "selectedFuturePredictionModel": "lmSpike",
+            "seed": 42,
+        },
+    )
+    jt.assert_valid_document(r_bad_per.document)
+    assert len(r_bad_per.table("metric_table").rows) == 1
+    assert "future_pred_invalid_periods" in r_bad_per.node_ids
+
+    # 4. Active "last" training window with futurePredTrainingPoints < 2 emits clear error callout
+    r_bad_win = jt.run(
+        predictive_analytics,
+        df.select(["date", "y"]),
+        {
+            "dependent": "y",
+            "time": "date",
+            "resampleInitialTraining": 30,
+            "resampleForecastHorizon": 6,
+            "resampleSkip": 10,
+            "resampleMaxSlice": 1,
+            "selectedModels": ["lmSpike"],
+            "futurePredPredictionType": "periodicalPrediction",
+            "periodicalPredictionNumber": 4,
+            "futurePredTrainingPeriod": "last",
+            "futurePredTrainingPoints": 0,
+            "selectedFuturePredictionModel": "lmSpike",
+            "seed": 42,
+        },
+    )
+    jt.assert_valid_document(r_bad_win.document)
+    assert len(r_bad_win.table("metric_table").rows) == 1
+    assert "future_pred_invalid_window" in r_bad_win.node_ids
