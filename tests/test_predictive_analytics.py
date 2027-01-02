@@ -797,3 +797,57 @@ def test_p1_future_prediction_zero_defaults_and_conditional_validation(
     jt.assert_valid_document(r_bad_win.document)
     assert len(r_bad_win.table("metric_table").rows) == 1
     assert "future_pred_invalid_window" in r_bad_win.node_ids
+
+
+def test_lm_spike_univariate_time_prior_shrinkage_and_bma_dashed_overlay() -> None:
+    """Regression test: `fit_lm_spike` uses `expected_model_size / k` (0.5 for y ~ time, k=2)
+    matching `BoomSpikeSlab::SpikeSlabPrior`, and `verification_prediction_plot` overlays BMA
+    as a crisp dashed line on top of base models so it is never occluded."""
+    rng = np.random.default_rng(1234)
+    n = 40
+    t_raw = np.arange(1, n + 1, dtype=np.float64)
+    t_std = (t_raw - t_raw.mean()) / t_raw.std(ddof=1)
+    # Weak / noisy linear trend (slope ~ 1.5 with large noise sd = 6): spike-and-slab must
+    # exclude `time` in most draws instead of forcing PIP = 1.0 (pure OLS).
+    y = 32.0 + 1.5 * t_std + rng.normal(0.0, 6.0, size=n)
+    X_tr = np.column_stack([np.ones(n), t_std])
+    fit = fit_lm_spike(X_tr, y, niter=600, burn=100, expected_model_size=1.0, seed=42)
+    time_pip = float(np.mean(fit.beta_draws[:, 1] != 0.0))
+    assert time_pip < 0.75, f"Expected spike-and-slab shrinkage on weak time trend, got PIP={time_pip:.3f}"
+    ols_slope = float(np.linalg.lstsq(X_tr, y, rcond=None)[0][1])
+    assert abs(float(fit.beta_draws[:, 1].mean())) < abs(ols_slope)
+
+    # Verify verification_prediction_plot renders BMA on a top dashed overlay layer with shared legend
+    dates = [(dt.date(2024, 1, 1) + dt.timedelta(days=i)).isoformat() for i in range(60)]
+    y_full = 32.0 + rng.normal(0.0, 4.0, size=60)
+    df = pl.DataFrame({"date": dates, "y": y_full})
+    res = jt.run(
+        predictive_analytics,
+        df,
+        {
+            "dependent": "y",
+            "time": "date",
+            "resampleInitialTraining": 36,
+            "resampleForecastHorizon": 8,
+            "resampleSkip": 8,
+            "resampleSliceStart": "tail",
+            "resampleMaxSlice": 2,
+            "selectedModels": ["lmSpike", "bstsLinear"],
+            "modelsToPlot": ["lmSpike", "bstsLinear", "BMA"],
+            "modelsToPlotSlices": 2,
+            "checkPerformBma": True,
+            "bmaMethod": "bmaMethodEm",
+            "seed": 101,
+        },
+    )
+    jt.assert_valid_document(res.document)
+    spec = res.plot("verification_prediction_plot").spec
+    assert "vconcat" in spec and len(spec["vconcat"]) == 2
+    # slice1 (top panel) has BMA rendered in a dedicated top overlay layer with dashed stroke
+    slice1_layers = spec["vconcat"][0]["layer"]
+    assert len(slice1_layers) == 3
+    bma_layer = slice1_layers[-1]
+    assert bma_layer["encoding"]["strokeDash"]["scale"]["range"][-1] == [6, 3]
+    assert bma_layer["encoding"]["color"]["scale"]["range"][-1] == "#009E73"
+    assert spec["resolve"]["scale"]["strokeDash"] == "shared"
+    assert spec["resolve"]["legend"]["strokeDash"] == "shared"

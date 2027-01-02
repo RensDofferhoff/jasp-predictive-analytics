@@ -447,15 +447,34 @@ def build_verification_prediction_plot(
 
     series_names = ["Data"] + list(model_preds_by_slice.keys())
     series_colors = ["#1E293B"] + [_SERIES_PALETTE[i % len(_SERIES_PALETTE)] for i in range(len(model_preds_by_slice))]
+    has_bma = "BMA" in series_names
     color_enc = alt.Color(
         "series:N",
         title="Model",
         scale=alt.Scale(domain=series_names, range=series_colors),
-        legend=alt.Legend(title="Model", orient="bottom"),
+        legend=alt.Legend(title="Model", orient="bottom", labelLimit=320),
+    )
+    dash_enc = (
+        alt.StrokeDash(
+            "series:N",
+            title="Model",
+            scale=alt.Scale(
+                domain=series_names,
+                range=[[6, 3] if s == "BMA" else [1, 0] for s in series_names],
+            ),
+            legend=alt.Legend(title="Model", orient="bottom", labelLimit=320),
+        )
+        if has_bma
+        else None
     )
 
     y_dom = (plot_limit[1], plot_limit[0]) if (math.isfinite(plot_limit[0]) and math.isfinite(plot_limit[1]) and plot_limit[0] > plot_limit[1]) else None
     rule_vals = [v for v in (upper_limit, lower_limit) if math.isfinite(v)]
+    tt_list = [
+        alt.Tooltip("tt:Q", title="Time"),
+        alt.Tooltip("series:N", title="Model"),
+        alt.Tooltip("value:Q", title=dep_label, format=".4g"),
+    ]
 
     panels: list[alt.LayerChart] = []
     for s_idx in shown_indices:
@@ -464,28 +483,34 @@ def build_verification_prediction_plot(
         as_idx = sl["assessment"]
         full_idx = list(an_idx) + list(as_idx)
 
-        row_tt: list[float] = []
-        row_val: list[float] = []
-        row_ser: list[str] = []
+        base_tt: list[float] = []
+        base_val: list[float] = []
+        base_ser: list[str] = []
+        bma_tt: list[float] = []
+        bma_val: list[float] = []
+        bma_ser: list[str] = []
 
         for idx in full_idx:
             yv = float(y[idx])
             if math.isfinite(yv):
-                row_tt.append(float(tt[idx]))
-                row_val.append(yv)
-                row_ser.append("Data")
+                base_tt.append(float(tt[idx]))
+                base_val.append(yv)
+                base_ser.append("Data")
 
         for m_label, per_slice in model_preds_by_slice.items():
             if s_idx >= len(per_slice) or per_slice[s_idx] is None:
                 continue
             p_means = per_slice[s_idx]["mean"]
+            target_tt = bma_tt if m_label == "BMA" else base_tt
+            target_val = bma_val if m_label == "BMA" else base_val
+            target_ser = bma_ser if m_label == "BMA" else base_ser
             for k, idx in enumerate(as_idx):
                 if k < len(p_means) and p_means[k] is not None and math.isfinite(float(p_means[k])):
-                    row_tt.append(float(tt[idx]))
-                    row_val.append(float(p_means[k]))
-                    row_ser.append(m_label)
+                    target_tt.append(float(tt[idx]))
+                    target_val.append(float(p_means[k]))
+                    target_ser.append(m_label)
 
-        df_sl = pl.DataFrame({"tt": row_tt, "value": row_val, "series": row_ser})
+        df_base = pl.DataFrame({"tt": base_tt, "value": base_val, "series": base_ser})
         sub_layers: list[alt.Chart] = []
         if rule_vals:
             sub_layers.append(
@@ -493,29 +518,47 @@ def build_verification_prediction_plot(
                 .mark_rule(strokeDash=[5, 4], strokeWidth=1.3, color=_LIMIT_RED, clip=True)
                 .encode(y=_y_enc("lim", dep_label, domain=y_dom, grid=True))
             )
-        sub_layers.append(
-            alt.Chart(df_sl)
-            .mark_line(strokeWidth=1.9, clip=True)
-            .encode(
-                x=_x_enc("tt", "Time", is_temporal=False, grid=True),
-                y=_y_enc("value", dep_label, domain=y_dom, grid=True),
-                color=color_enc,
-                tooltip=[
-                    alt.Tooltip("tt:Q", title="Time"),
-                    alt.Tooltip("series:N", title="Model"),
-                    alt.Tooltip("value:Q", title=dep_label, format=".4g"),
-                ],
+
+        base_enc: dict[str, Any] = {
+            "x": _x_enc("tt", "Time", is_temporal=False, grid=True),
+            "y": _y_enc("value", dep_label, domain=y_dom, grid=True),
+            "color": color_enc,
+            "tooltip": tt_list,
+        }
+        if dash_enc is not None:
+            base_enc["strokeDash"] = dash_enc
+        sub_layers.append(alt.Chart(df_base).mark_line(strokeWidth=1.9, clip=True).encode(**base_enc))
+
+        # Draw BMA as a dedicated dashed overlay on top so it is never occluded by closely matching models
+        if bma_tt:
+            df_bma = pl.DataFrame({"tt": bma_tt, "value": bma_val, "series": bma_ser})
+            bma_enc: dict[str, Any] = {
+                "x": _x_enc("tt", "Time", is_temporal=False, grid=True),
+                "y": _y_enc("value", dep_label, domain=y_dom, grid=True),
+                "color": color_enc,
+                "tooltip": tt_list,
+            }
+            if dash_enc is not None:
+                bma_enc["strokeDash"] = dash_enc
+            sub_layers.append(alt.Chart(df_bma).mark_line(strokeWidth=2.2, clip=True).encode(**bma_enc))
+
+        layer_chart = alt.layer(*sub_layers)
+        if dash_enc is not None:
+            layer_chart = layer_chart.resolve_scale(color="shared", strokeDash="shared").resolve_legend(
+                color="shared", strokeDash="shared"
             )
-        )
-        panels.append(
-            alt.layer(*sub_layers)
-            .resolve_scale(color="shared")
-            .resolve_legend(color="shared")
-            .properties(title=str(sl["name"]), width=580, height=175)
-        )
+        else:
+            layer_chart = layer_chart.resolve_scale(color="shared").resolve_legend(color="shared")
+        panels.append(layer_chart.properties(title=str(sl["name"]), width=580, height=175))
 
     if len(panels) == 1:
         return panels[0]
+    if dash_enc is not None:
+        return (
+            alt.vconcat(*panels)
+            .resolve_scale(x="independent", color="shared", strokeDash="shared")
+            .resolve_legend(color="shared", strokeDash="shared")
+        )
     return (
         alt.vconcat(*panels)
         .resolve_scale(x="independent", color="shared")

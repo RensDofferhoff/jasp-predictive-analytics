@@ -172,14 +172,14 @@ def fit_lm_spike(
     if not math.isfinite(sdy) or sdy <= 0.0:
         raise ValueError("Dependent variable has zero variance.")
 
-    # Prior specification matching BoomSpikeSlab::SpikeSlabPrior
+    # Prior specification matching BoomSpikeSlab::SpikeSlabPrior / SpikeSlabPriorBase:
+    # All k columns (including the intercept) receive prior inclusion probability
+    # min(1, expected_model_size / k); identically zero columns receive 0.0.
     pis = np.zeros(k, dtype=np.float64)
-    pis[0] = 1.0  # intercept always included
-    if k > 1:
-        p_def = min(1.0, float(expected_model_size) / float(k - 1))
-        for j in range(1, k):
-            if np.any(X_arr[:, j] != 0.0):
-                pis[j] = p_def
+    p_def = min(1.0, float(expected_model_size) / float(k))
+    for j in range(k):
+        if np.any(X_arr[:, j] != 0.0):
+            pis[j] = p_def
 
     prior_mean = np.zeros(k, dtype=np.float64)
     prior_mean[0] = float(np.mean(y_arr))
@@ -195,7 +195,8 @@ def fit_lm_spike(
     omega_inv = 0.5 * (omega_inv + omega_inv.T)
 
     prior_ss = float(prior_df) * (1.0 - float(expected_r2)) * sdy * sdy
-    sig_max = (1.2 * sdy) if sigma_upper_limit is None else float(sigma_upper_limit)
+    # BoomSpikeSlab::SpikeSlabPrior defaults to sigma.upper.limit = Inf
+    sig_max = math.inf if sigma_upper_limit is None else float(sigma_upper_limit)
     tau_min = (1.0 / (sig_max * sig_max)) if (math.isfinite(sig_max) and sig_max > 0.0) else 0.0
     post_shape = 0.5 * (float(prior_df) + float(n))
     log_q_prior = jb.bsts_log_upper_inc_gamma_ratio(0.5 * float(prior_df), 0.5 * tau_min * prior_ss) if tau_min > 0.0 else 0.0
@@ -229,6 +230,8 @@ def fit_lm_spike(
 
     rng = np.random.default_rng(int(seed) * 7919 + 31)
     gamma = np.array([p >= 1.0 for p in pis], dtype=bool)
+    if k > 0 and pis[0] > 0.0:
+        gamma[0] = True
     free_vars = [j for j in range(k) if 0.0 < pis[j] < 1.0]
 
     n_keep = max(1, int(niter) - int(burn))
